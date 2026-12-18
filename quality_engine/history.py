@@ -32,8 +32,7 @@ class ReportHistoryStore:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as conn:
-            conn.execute(
-                """
+            conn.execute("""
                 CREATE TABLE IF NOT EXISTS runs (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     created_at TEXT NOT NULL,
@@ -47,8 +46,7 @@ class ReportHistoryStore:
                     quality_level TEXT NOT NULL,
                     summary_json TEXT NOT NULL
                 )
-                """
-            )
+                """)
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:

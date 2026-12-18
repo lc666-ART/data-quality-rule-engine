@@ -136,8 +136,7 @@ class SqliteRuleStore:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as conn:
-            conn.execute(
-                """
+            conn.execute("""
                 CREATE TABLE IF NOT EXISTS rules (
                     rule_name TEXT PRIMARY KEY,
                     rule_type TEXT NOT NULL,
@@ -148,8 +147,7 @@ class SqliteRuleStore:
                     severity TEXT NOT NULL DEFAULT 'medium',
                     weight REAL NOT NULL DEFAULT 1.0
                 )
-                """
-            )
+                """)
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
