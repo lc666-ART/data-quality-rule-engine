@@ -58,8 +58,9 @@ def test_date_rule_custom_format():
 
 def test_date_rule_invalid_format():
     df = pd.DataFrame({"d": ["2024-01-01"]})
-    with pytest.raises(ValueError, match="日期格式无效"):
-        DataQualityRuleEngine(df).add_rule("日期", "date", "d", {"format": "%Y-%m-%d %"})
+    for invalid_format in ("%Y-%m-%d %", "%Q", "%Y-%m-%d %H:%M:%S %"):
+        with pytest.raises(ValueError, match="日期格式无效"):
+            DataQualityRuleEngine(df).add_rule("日期", "date", "d", {"format": invalid_format})
 
 
 def test_cross_field_numeric():

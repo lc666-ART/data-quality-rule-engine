@@ -33,6 +33,9 @@ CROSS_FIELD_OPERATORS = ("<", "<=", ">", ">=", "==", "!=")
 
 DEFAULT_DATE_FORMAT = "%Y-%m-%d"
 
+# Python 官方文档列出的全部 strftime/strptime 格式指令
+_DATE_FORMAT_DIRECTIVES = frozenset("aAwdbBmyYHIpMSfzZjUWcxXGSuV%")
+
 # 内置规则默认提示信息，{column} 会在使用时替换为字段名
 _BUILTIN_MESSAGES = {
     "not_null": "字段 {column} 存在空值",
@@ -53,6 +56,18 @@ def _to_native_number(value: Any) -> Any:
 def _validate_date_format(rule_name: str, date_format: Any) -> str:
     if not isinstance(date_format, str) or not date_format.strip():
         raise ValueError(f"规则「{rule_name}」的日期格式 format 必须是非空字符串")
+    # 先显式校验 % 指令，避免不同平台 strftime/strptime 对非法格式的处理差异
+    index = 0
+    while index < len(date_format):
+        if date_format[index] == "%":
+            if index + 1 >= len(date_format):
+                raise ValueError(f"规则「{rule_name}」的日期格式无效: {date_format}")
+            directive = date_format[index + 1]
+            if directive not in _DATE_FORMAT_DIRECTIVES:
+                raise ValueError(f"规则「{rule_name}」的日期格式无效: {date_format}")
+            index += 2
+        else:
+            index += 1
     try:
         sample = datetime(2000, 1, 2).strftime(date_format)
         datetime.strptime(sample, date_format)
