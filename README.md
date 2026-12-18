@@ -117,7 +117,14 @@ flowchart LR
 ### 安装依赖
 
 ```bash
+# 运行依赖
 pip install -r requirements.txt
+
+# 开发 / 测试依赖（包含 pytest、ruff、black、mypy 等）
+pip install -r requirements-dev.txt
+
+# 也可以作为可编辑包安装（提供 quality-engine 命令）
+pip install -e .
 ```
 
 ### 运行示例
@@ -125,6 +132,7 @@ pip install -r requirements.txt
 ```bash
 # 1. 命令行演示（使用 sample_data/users.csv 与 configs/rules.json）
 python -m quality_engine demo
+# 安装为包后也可使用：quality-engine demo
 
 # 2. 校验单个 CSV / Excel 文件并导出报告
 python -m quality_engine validate --input sample_data/users.csv --output-dir reports --excel reports/quality_report.xlsx
@@ -265,9 +273,25 @@ streamlit run streamlit_app.py
 
 > 注意：云端文件系统为临时存储，页面上的规则管理写操作在应用重启 / 重新部署后会恢复为仓库中的 `configs/rules.json`。如需持久化规则，请扩展为数据库存储。
 
-### Docker（可选）
+### Docker
 
-可自行基于 `python:3.11-slim` 构建镜像并暴露 `8501` 端口运行 `streamlit run streamlit_app.py`。
+项目提供 [Dockerfile](Dockerfile) 与 [.dockerignore](.dockerignore)：
+
+```bash
+docker build -t data-quality-rule-engine .
+docker run --rm -p 8501:8501 data-quality-rule-engine
+```
+
+启动后访问 `http://localhost:8501`，容器内置健康检查 `/_stcore/health`。
+
+### 持续集成
+
+[.github/workflows/tests.yml](.github/workflows/tests.yml) 在 Python 3.10–3.13 矩阵上执行：
+
+1. `ruff check .` 代码检查
+2. `black --check .` 格式检查
+3. `mypy quality_engine` 类型检查
+4. `pytest --cov=quality_engine --cov-report=term-missing` 测试与覆盖率
 
 ## Roadmap
 
