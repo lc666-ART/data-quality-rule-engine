@@ -1,4 +1,5 @@
 """数据质量校验规则引擎主体。"""
+
 from __future__ import annotations
 
 from typing import Any, Dict, Iterable, List, Optional, Union
@@ -6,7 +7,7 @@ from typing import Any, Dict, Iterable, List, Optional, Union
 import pandas as pd
 
 from .report import QualityReport, RuleResult
-from .rules import RULE_CHECKERS, Rule, build_message
+from .rules import RULE_CHECKERS, Rule, build_message, get_referenced_columns
 
 
 class DataQualityRuleEngine:
@@ -31,6 +32,8 @@ class DataQualityRuleEngine:
         params: Optional[Dict[str, Any]] = None,
         enabled: bool = True,
         description: str = "",
+        severity: str = "medium",
+        weight: float = 1.0,
     ) -> "DataQualityRuleEngine":
         """添加校验规则，非法配置在添加阶段即抛出 ValueError。"""
         rule = Rule(
@@ -40,13 +43,13 @@ class DataQualityRuleEngine:
             params={} if params is None else params,
             enabled=enabled,
             description=description,
+            severity=severity,
+            weight=weight,
         )
         self._append_rule(rule)
         return self
 
-    def add_rules(
-        self, rules: Iterable[Union[Rule, Dict[str, Any]]]
-    ) -> "DataQualityRuleEngine":
+    def add_rules(self, rules: Iterable[Union[Rule, Dict[str, Any]]]) -> "DataQualityRuleEngine":
         """批量添加规则，支持 Rule 对象或字典配置。"""
         for item in rules:
             rule = item if isinstance(item, Rule) else Rule.from_dict(item)
@@ -60,8 +63,9 @@ class DataQualityRuleEngine:
         self.rules.append(rule)
 
     def _validate_rule_against_df(self, rule: Rule) -> None:
-        if rule.column is not None and rule.column not in self.df.columns:
-            raise ValueError(f"规则「{rule.rule_name}」引用的字段不存在: {rule.column}")
+        for column in get_referenced_columns(rule):
+            if column not in self.df.columns:
+                raise ValueError(f"规则「{rule.rule_name}」引用的字段不存在: {column}")
 
     def execute(self) -> QualityReport:
         """执行所有已启用规则并返回质量报告。"""
@@ -93,9 +97,7 @@ class DataQualityRuleEngine:
         if not isinstance(invalid_mask, pd.Series):
             raise TypeError(f"规则「{rule.rule_name}」的校验结果必须是 pandas.Series")
         if len(invalid_mask) != len(self.df):
-            raise ValueError(
-                f"规则「{rule.rule_name}」的校验结果长度与数据行数不一致"
-            )
+            raise ValueError(f"规则「{rule.rule_name}」的校验结果长度与数据行数不一致")
         if not invalid_mask.index.equals(self.df.index):
             invalid_mask = pd.Series(invalid_mask.to_numpy(), index=self.df.index)
         if invalid_mask.isna().any():
@@ -103,9 +105,7 @@ class DataQualityRuleEngine:
         try:
             invalid_mask = invalid_mask.astype(bool)
         except (TypeError, ValueError) as exc:
-            raise TypeError(
-                f"规则「{rule.rule_name}」的校验结果必须是布尔类型"
-            ) from exc
+            raise TypeError(f"规则「{rule.rule_name}」的校验结果必须是布尔类型") from exc
 
         invalid_rows = self.df[invalid_mask].copy()
         return RuleResult(
@@ -116,4 +116,6 @@ class DataQualityRuleEngine:
             invalid_count=int(invalid_mask.sum()),
             invalid_rows=invalid_rows,
             message=message,
+            severity=rule.severity,
+            weight=rule.weight,
         )

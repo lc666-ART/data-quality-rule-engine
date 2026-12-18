@@ -2,6 +2,7 @@
 
 对应设计文档中的 RuleConfig 模块。
 """
+
 from __future__ import annotations
 
 import json

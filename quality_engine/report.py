@@ -2,6 +2,7 @@
 
 对应设计文档中的 DataQualityReport 模块。
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -18,6 +19,8 @@ SUMMARY_COLUMNS = [
     "invalid_count",
     "pass_rate",
     "message",
+    "severity",
+    "weight",
 ]
 
 # 异常明细中附加的定位列，导出时放在原始数据列之前
@@ -37,6 +40,8 @@ class RuleResult:
     invalid_count: int
     invalid_rows: pd.DataFrame
     message: str
+    severity: str = "medium"
+    weight: float = 1.0
 
     @property
     def pass_rate(self) -> float:
@@ -57,6 +62,8 @@ class RuleResult:
             "invalid_count": self.invalid_count,
             "pass_rate": self.pass_rate,
             "message": self.message,
+            "severity": self.severity,
+            "weight": self.weight,
         }
 
 
@@ -115,11 +122,14 @@ class QualityReport:
         return len(invalid_indexes)
 
     def get_quality_score(self) -> float:
-        """质量评分（0-100）：取所有规则通过率的平均值。"""
+        """质量评分（0-100）：所有规则通过率的加权平均值（默认权重相同）。"""
         if not self.results:
             return 0.0
-        average_pass_rate = sum(r.pass_rate for r in self.results) / len(self.results)
-        return round(average_pass_rate * 100, 2)
+        total_weight = sum(r.weight for r in self.results)
+        if total_weight <= 0:
+            return 0.0
+        weighted_pass_rate = sum(r.pass_rate * r.weight for r in self.results) / total_weight
+        return round(weighted_pass_rate * 100, 2)
 
     def get_quality_level(self) -> str:
         if not self.results:

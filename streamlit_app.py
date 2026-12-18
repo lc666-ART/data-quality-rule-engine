@@ -3,6 +3,7 @@
 启动方式：
     streamlit run streamlit_app.py
 """
+
 from __future__ import annotations
 
 import html
@@ -18,17 +19,20 @@ import streamlit as st
 from quality_engine.config_loader import run_engine_by_config
 from quality_engine.report import QualityReport
 from quality_engine.rule_store import RuleStore
+from quality_engine.rules import SEVERITY_LABELS, SEVERITY_LEVELS, SUPPORTED_RULE_TYPES
 
 BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_RULES_PATH = BASE_DIR / "configs" / "rules.json"
 SAMPLE_DATA_PATH = BASE_DIR / "sample_data" / "users.csv"
-UI_RULE_TYPES = ["not_null", "unique", "range", "regex", "enum"]
+UI_RULE_TYPES = ["not_null", "unique", "range", "regex", "enum", "date", "cross_field"]
 RULE_TYPE_LABELS = {
     "not_null": "非空",
     "unique": "唯一",
     "range": "范围",
     "regex": "正则",
     "enum": "枚举",
+    "date": "日期格式",
+    "cross_field": "跨字段",
     "custom": "自定义",
 }
 
@@ -329,9 +333,7 @@ def build_pass_rate_chart(summary_df: pd.DataFrame) -> go.Figure:
 def render_quality_banner(report: QualityReport, summary_df: pd.DataFrame) -> None:
     score = report.get_quality_score()
     level = report.get_quality_level()
-    css_class = {"优秀": "excellent", "良好": "good", "一般": "warning"}.get(
-        level, "danger"
-    )
+    css_class = {"优秀": "excellent", "良好": "good", "一般": "warning"}.get(level, "danger")
     if report.total_invalid_records == 0:
         detail = (
             f"共校验 {report.total_rows} 行数据，全部 {len(report.results)} 条规则均通过，"
@@ -398,6 +400,8 @@ def render_report(report: QualityReport) -> None:
             "总行数": summary_df["total_rows"],
             "异常行数": summary_df["invalid_count"],
             "通过率(%)": (summary_df["pass_rate"] * 100).round(1),
+            "严重级别": summary_df["severity"].map(lambda value: SEVERITY_LABELS.get(value, value)),
+            "权重": summary_df["weight"],
             "提示信息": summary_df["message"],
         }
     )
@@ -425,13 +429,9 @@ def render_report(report: QualityReport) -> None:
         )
         filtered_invalid_df = invalid_df[invalid_df["rule_name"].isin(selected_rules)]
         involved_rows = (
-            filtered_invalid_df["row_index"].nunique()
-            if not filtered_invalid_df.empty
-            else 0
+            filtered_invalid_df["row_index"].nunique() if not filtered_invalid_df.empty else 0
         )
-        st.caption(
-            f"共 {len(filtered_invalid_df)} 条异常记录，涉及 {involved_rows} 行原始数据"
-        )
+        st.caption(f"共 {len(filtered_invalid_df)} 条异常记录，涉及 {involved_rows} 行原始数据")
         display_invalid = filtered_invalid_df.rename(
             columns={
                 "rule_name": "规则名称",
@@ -517,10 +517,55 @@ def render_param_inputs(
             key=f"{key_prefix}_values",
         )
         params["values"] = [
-            item.strip()
-            for item in values_text.replace("，", ",").split(",")
-            if item.strip()
+            item.strip() for item in values_text.replace("，", ",").split(",") if item.strip()
         ]
+    elif rule_type == "date":
+        date_format = current_params.get("format", "%Y-%m-%d")
+        params["format"] = st.text_input(
+            "日期格式（Python strftime 格式）",
+            value=str(date_format),
+            key=f"{key_prefix}_format",
+        )
+    elif rule_type == "cross_field":
+        col_left, col_right = st.columns(2)
+        params["left"] = col_left.text_input(
+            "左字段",
+            value=str(current_params.get("left", "")),
+            key=f"{key_prefix}_left",
+        )
+        params["right"] = col_right.text_input(
+            "右字段",
+            value=str(current_params.get("right", "")),
+            key=f"{key_prefix}_right",
+        )
+        col_operator, col_type = st.columns(2)
+        operators = ["<=", "<", ">=", ">", "==", "!="]
+        current_operator = current_params.get("operator", "<=")
+        operator_index = operators.index(current_operator) if current_operator in operators else 0
+        params["operator"] = col_operator.selectbox(
+            "比较运算",
+            operators,
+            index=operator_index,
+            key=f"{key_prefix}_operator",
+        )
+        value_types = ["number", "date"]
+        current_value_type = current_params.get("value_type", "number")
+        value_type_index = (
+            value_types.index(current_value_type) if current_value_type in value_types else 0
+        )
+        params["value_type"] = col_type.selectbox(
+            "值类型",
+            value_types,
+            index=value_type_index,
+            key=f"{key_prefix}_value_type",
+        )
+        if params["value_type"] == "date":
+            date_format = current_params.get("format", "%Y-%m-%d")
+            params["format"] = st.text_input(
+                "日期格式（Python strftime 格式）",
+                value=str(date_format),
+                key=f"{key_prefix}_format",
+            )
     else:
         st.caption("该规则类型无需额外参数。")
     return params, errors
@@ -554,6 +599,8 @@ def render_rule_management(store: RuleStore) -> None:
                     if rule.get("params")
                     else "-"
                 ),
+                "严重级别": SEVERITY_LABELS.get(rule.get("severity", "medium"), "中"),
+                "权重": rule.get("weight", 1.0),
                 "启用": "是" if rule.get("enabled", True) else "否",
                 "说明": rule.get("description", ""),
             }
@@ -569,12 +616,31 @@ def render_rule_management(store: RuleStore) -> None:
     with add_col:
         with st.container(border=True):
             st.markdown("##### 新增规则")
-            st.caption("内置规则类型：not_null 非空、unique 唯一、range 范围、regex 正则、enum 枚举")
+            st.caption(
+                "内置规则类型：not_null 非空、unique 唯一、range 范围、regex 正则、"
+                "enum 枚举、date 日期、cross_field 跨字段"
+            )
             rule_type = st.selectbox("规则类型", UI_RULE_TYPES, key="new_rule_type")
             col_left, col_right = st.columns(2)
             rule_name = col_left.text_input("规则名称", key="new_rule_name")
             column = col_right.text_input("校验字段", key="new_rule_column")
             params, param_errors = render_param_inputs(rule_type, "new_rule")
+            severity_col, weight_col = st.columns(2)
+            severity = severity_col.selectbox(
+                "严重级别",
+                SEVERITY_LEVELS,
+                index=1,
+                format_func=lambda value: f"{SEVERITY_LABELS.get(value, value)}（{value}）",
+                key="new_rule_severity",
+            )
+            weight = weight_col.number_input(
+                "规则权重",
+                min_value=0.1,
+                max_value=100.0,
+                value=1.0,
+                step=0.1,
+                key="new_rule_weight",
+            )
             description = st.text_input("规则说明（可选）", key="new_rule_desc")
 
             if st.button("添加规则", key="btn_add_rule", type="primary", width="stretch"):
@@ -588,6 +654,8 @@ def render_rule_management(store: RuleStore) -> None:
                             column=column or None,
                             params=params,
                             description=description,
+                            severity=severity,
+                            weight=weight,
                         )
                         st.session_state["_pending_rule_select"] = rule_name.strip()
                         st.session_state["rule_flash"] = f"规则「{rule_name.strip()}」已添加"
@@ -657,6 +725,28 @@ def render_rule_management(store: RuleStore) -> None:
                     f"edit_{selected_name}",
                     current_rule.get("params", {}),
                 )
+                edit_severity_col, edit_weight_col = st.columns(2)
+                current_severity = current_rule.get("severity", "medium")
+                severity_index = (
+                    SEVERITY_LEVELS.index(current_severity)
+                    if current_severity in SEVERITY_LEVELS
+                    else 1
+                )
+                edit_severity = edit_severity_col.selectbox(
+                    "严重级别",
+                    SEVERITY_LEVELS,
+                    index=severity_index,
+                    format_func=lambda value: f"{SEVERITY_LABELS.get(value, value)}（{value}）",
+                    key=f"edit_severity_{selected_name}",
+                )
+                edit_weight = edit_weight_col.number_input(
+                    "规则权重",
+                    min_value=0.1,
+                    max_value=100.0,
+                    value=float(current_rule.get("weight", 1.0)),
+                    step=0.1,
+                    key=f"edit_weight_{selected_name}",
+                )
                 edit_description = st.text_input(
                     "规则说明",
                     value=current_rule.get("description", ""),
@@ -679,11 +769,11 @@ def render_rule_management(store: RuleStore) -> None:
                                 column=edit_column or None,
                                 params=edit_params,
                                 description=edit_description,
+                                severity=edit_severity,
+                                weight=edit_weight,
                             )
                             st.session_state["_pending_rule_select"] = edit_name.strip()
-                            st.session_state["rule_flash"] = (
-                                f"规则「{edit_name.strip()}」已更新"
-                            )
+                            st.session_state["rule_flash"] = f"规则「{edit_name.strip()}」已更新"
                             st.rerun()
                         except Exception as exc:
                             st.error(f"保存失败：{exc}")
@@ -699,7 +789,7 @@ def render_sidebar(store: RuleStore) -> None:
             <div class="side-card">
               <div class="side-row"><span>校验规则</span><strong>{len(rules)} 条</strong></div>
               <div class="side-row"><span>启用中</span><strong>{enabled_count} 条</strong></div>
-              <div class="side-row"><span>内置规则类型</span><strong>{len(UI_RULE_TYPES)} 类</strong></div>
+              <div class="side-row"><span>规则类型</span><strong>{len(SUPPORTED_RULE_TYPES)} 类</strong></div>
             </div>
             """,
             unsafe_allow_html=True,
@@ -749,8 +839,8 @@ def main() -> None:
     st.caption("规则配置化 · 多类型校验 · 批量执行 · 质量报告输出")
     st.markdown(
         '<div class="hero-badges">'
-        '<span class="hero-badge">6 类校验规则</span>'
-        '<span class="hero-badge">质量评分与等级</span>'
+        '<span class="hero-badge">8 类校验规则</span>'
+        '<span class="hero-badge">加权质量评分与等级</span>'
         '<span class="hero-badge">CSV / Excel 报告导出</span>'
         '<span class="hero-badge">批量与数据库校验</span>'
         "</div>",

@@ -107,9 +107,7 @@ def test_save_rule_config_rejects_callable_and_invalid(tmp_path):
 
 def test_custom_rule_cannot_be_loaded_from_json():
     with pytest.raises(ValueError, match="func"):
-        load_rule_config(
-            {"rules": [{"rule_name": "custom", "rule_type": "custom", "params": {}}]}
-        )
+        load_rule_config({"rules": [{"rule_name": "custom", "rule_type": "custom", "params": {}}]})
 
 
 def test_rule_dataclass_roundtrip():
@@ -147,9 +145,7 @@ def test_rule_store_crud(tmp_path):
     assert store_path.is_file()
     assert store.list_rules() == []
 
-    added = store.add_rule(
-        "年龄范围", "range", "age", {"min": 0, "max": 120}, description="年龄"
-    )
+    added = store.add_rule("年龄范围", "range", "age", {"min": 0, "max": 120}, description="年龄")
     assert added["rule_name"] == "年龄范围"
     assert store.get_rule("年龄范围")["params"] == {"min": 0, "max": 120}
     assert store.get_rule("不存在") is None
@@ -157,9 +153,7 @@ def test_rule_store_crud(tmp_path):
     with pytest.raises(ValueError, match="已存在"):
         store.add_rule("年龄范围", "not_null", "age")
 
-    updated = store.update_rule(
-        "年龄范围", params={"min": 1, "max": 100}, enabled=False
-    )
+    updated = store.update_rule("年龄范围", params={"min": 1, "max": 100}, enabled=False)
     assert updated["params"] == {"min": 1, "max": 100}
     assert updated["enabled"] is False
     assert updated["description"] == "年龄"

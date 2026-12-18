@@ -3,13 +3,14 @@
 可配合外部定时任务（如 Windows 计划任务 / cron / APScheduler）周期性调用
 run_batch，对多个数据源批量执行质量校验并导出报告。
 """
+
 from __future__ import annotations
 
 import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Union
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Union
 
 import pandas as pd
 from sqlalchemy import create_engine, inspect
@@ -17,7 +18,13 @@ from sqlalchemy.engine import Engine
 
 from .config_loader import ConfigSource, load_rule_config
 from .engine import DataQualityRuleEngine
-from .report import QualityReport
+from .report import QualityReport, RuleResult
+from .rules import (
+    RULE_CHECKERS,
+    Rule,
+    build_message,
+    get_referenced_columns,
+)
 
 SUPPORTED_FILE_SUFFIXES = (".csv", ".xlsx", ".xls")
 
@@ -98,9 +105,159 @@ def validate_file(
     return engine.execute()
 
 
-def validate_table(
-    db_url: str, table_name: str, config: ConfigSource
+def _read_csv_columns(path: Path) -> List[str]:
+    for encoding in ("utf-8-sig", "gb18030", "gbk"):
+        try:
+            header = pd.read_csv(path, encoding=encoding, nrows=0)
+            return [str(column) for column in header.columns]
+        except UnicodeDecodeError:
+            continue
+        except pd.errors.EmptyDataError as exc:
+            raise ValueError(f"CSV 文件为空或缺少表头: {path}") from exc
+    raise ValueError("CSV 文件编码无法识别，请使用 UTF-8 或 GBK 编码")
+
+
+def _iter_csv_chunks(path: Path, chunk_size: int) -> Iterator[pd.DataFrame]:
+    """按块读取 CSV，自动兼容 UTF-8 / GB18030 / GBK 编码。"""
+    last_error: Optional[UnicodeDecodeError] = None
+    for encoding in ("utf-8-sig", "gb18030", "gbk"):
+        try:
+            with pd.read_csv(path, encoding=encoding, chunksize=chunk_size) as reader:
+                iterator = iter(reader)
+                try:
+                    first_chunk = next(iterator)
+                except StopIteration:
+                    return
+                yield first_chunk
+                yield from iterator
+                return
+        except UnicodeDecodeError as exc:
+            last_error = exc
+            continue
+    raise ValueError("CSV 文件编码无法识别，请使用 UTF-8 或 GBK 编码") from last_error
+
+
+def _find_duplicate_values(
+    path: Path, unique_columns: List[str], chunk_size: int
+) -> Dict[str, set]:
+    """第一遍扫描：跨分块统计出现重复的值（忽略空值）。"""
+    duplicates: Dict[str, set] = {column: set() for column in unique_columns}
+    seen: Dict[str, set] = {column: set() for column in unique_columns}
+    if not unique_columns:
+        return duplicates
+    for chunk in _iter_csv_chunks(path, chunk_size):
+        for column in unique_columns:
+            series = chunk[column].dropna()
+            if series.empty:
+                continue
+            chunk_values = set(series.unique())
+            duplicates[column].update(chunk_values & seen[column])
+            duplicates[column].update(set(series[series.duplicated(keep=False)].unique()))
+            seen[column].update(chunk_values)
+    return duplicates
+
+
+def validate_file_chunked(
+    path: Union[str, Path],
+    config: ConfigSource,
+    chunk_size: int = 10000,
 ) -> QualityReport:
+    """分块校验大 CSV 文件，结果与一次性整表校验保持一致。
+
+    采用两遍扫描：第一遍统计 ``unique`` 规则的跨块重复值，第二遍逐块执行
+    其余规则并累加异常明细，避免一次性将整个文件读入内存。
+    ``custom`` 规则会在每个分块上独立执行，涉及全局统计的逻辑请使用整表校验。
+    """
+    file_path = Path(path)
+    if not file_path.is_file():
+        raise FileNotFoundError(f"数据文件不存在: {file_path}")
+    if file_path.suffix.lower() != ".csv":
+        raise ValueError("分块校验目前仅支持 .csv 文件，Excel 数据请使用 validate_file")
+    if not isinstance(chunk_size, int) or isinstance(chunk_size, bool) or chunk_size <= 0:
+        raise ValueError("chunk_size 必须是大于 0 的整数")
+
+    rules = [Rule.from_dict(rule) for rule in load_rule_config(config)["rules"]]
+    columns = _read_csv_columns(file_path)
+    for rule in rules:
+        for column in get_referenced_columns(rule):
+            if column not in columns:
+                raise ValueError(f"规则「{rule.rule_name}」引用的字段不存在: {column}")
+
+    enabled_rules = [rule for rule in rules if rule.enabled]
+    unique_columns: List[str] = []
+    for rule in enabled_rules:
+        if rule.rule_type == "unique" and rule.column and rule.column not in unique_columns:
+            unique_columns.append(rule.column)
+    duplicates = _find_duplicate_values(file_path, unique_columns, chunk_size)
+
+    invalid_counts: Dict[str, int] = {rule.rule_name: 0 for rule in enabled_rules}
+    invalid_parts: Dict[str, List[pd.DataFrame]] = {rule.rule_name: [] for rule in enabled_rules}
+    total_rows = 0
+    row_offset = 0
+    for chunk in _iter_csv_chunks(file_path, chunk_size):
+        chunk = chunk.copy()
+        chunk.index = range(row_offset, row_offset + len(chunk))
+        total_rows += len(chunk)
+        row_offset += len(chunk)
+        for rule in enabled_rules:
+            if rule.rule_type == "unique":
+                unique_column = rule.column
+                if unique_column is None:
+                    raise ValueError(f"规则「{rule.rule_name}」缺少校验字段")
+                series = chunk[unique_column]
+                mask = (
+                    (series.notna() & series.isin(duplicates[unique_column]))
+                    .fillna(False)
+                    .astype(bool)
+                )
+            else:
+                checker = RULE_CHECKERS.get(rule.rule_type)
+                if checker is None:
+                    raise ValueError(f"不支持的校验规则类型: {rule.rule_type}")
+                try:
+                    mask = checker(chunk, rule)
+                except (TypeError, ValueError) as exc:
+                    raise type(exc)(f"规则「{rule.rule_name}」执行失败: {exc}") from exc
+                except KeyError as exc:
+                    raise ValueError(
+                        f"规则「{rule.rule_name}」引用的字段不存在: {rule.column}"
+                    ) from exc
+                if not isinstance(mask, pd.Series):
+                    raise TypeError(f"规则「{rule.rule_name}」的校验结果必须是 pandas.Series")
+                if len(mask) != len(chunk):
+                    raise ValueError(f"规则「{rule.rule_name}」的校验结果长度与数据行数不一致")
+                if not mask.index.equals(chunk.index):
+                    mask = pd.Series(mask.to_numpy(), index=chunk.index)
+                if mask.isna().any():
+                    mask = mask.fillna(False)
+                mask = mask.astype(bool)
+
+            invalid_count = int(mask.sum())
+            if invalid_count:
+                invalid_counts[rule.rule_name] += invalid_count
+                invalid_parts[rule.rule_name].append(chunk[mask].copy())
+
+    report = QualityReport()
+    for rule in enabled_rules:
+        parts = invalid_parts[rule.rule_name]
+        invalid_rows = pd.concat(parts) if parts else pd.DataFrame(columns=columns)
+        report.add_result(
+            RuleResult(
+                rule_name=rule.rule_name,
+                rule_type=rule.rule_type,
+                column=rule.column,
+                total_rows=total_rows,
+                invalid_count=invalid_counts[rule.rule_name],
+                invalid_rows=invalid_rows,
+                message=build_message(rule),
+                severity=rule.severity,
+                weight=rule.weight,
+            )
+        )
+    return report
+
+
+def validate_table(db_url: str, table_name: str, config: ConfigSource) -> QualityReport:
     """校验单张数据库表。"""
     normalized = load_rule_config(config)
     df = read_database_table(db_url, table_name)
@@ -114,7 +271,9 @@ def _safe_filename(name: str) -> str:
     return cleaned or "task"
 
 
-def load_batch_tasks(tasks: Union[str, Path, Dict[str, Any], List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
+def load_batch_tasks(
+    tasks: Union[str, Path, Dict[str, Any], List[Dict[str, Any]]],
+) -> List[Dict[str, Any]]:
     """加载批量任务定义，支持字典、任务列表或 JSON 文件路径。"""
     if isinstance(tasks, (str, Path)):
         path = Path(tasks)
@@ -177,9 +336,7 @@ def run_batch(
             source = f"{task['db_url']}#{task['table_name']}"
             default_name = str(task["table_name"])
         else:
-            raise ValueError(
-                f"第 {index} 个任务缺少数据源：需要 path 或 db_url + table_name"
-            )
+            raise ValueError(f"第 {index} 个任务缺少数据源：需要 path 或 db_url + table_name")
 
         task_name = str(task.get("name") or default_name)
         engine = DataQualityRuleEngine(df)
@@ -192,12 +349,8 @@ def run_batch(
         if task_export_dir is not None:
             target_dir = Path(task_export_dir)
             safe_name = _safe_filename(task_name)
-            summary_path = str(
-                report.export_summary(target_dir / f"{safe_name}_规则汇总.csv")
-            )
-            detail_path = str(
-                report.export_invalid_rows(target_dir / f"{safe_name}_异常明细.csv")
-            )
+            summary_path = str(report.export_summary(target_dir / f"{safe_name}_规则汇总.csv"))
+            detail_path = str(report.export_invalid_rows(target_dir / f"{safe_name}_异常明细.csv"))
 
         batch_results.append(
             BatchResult(

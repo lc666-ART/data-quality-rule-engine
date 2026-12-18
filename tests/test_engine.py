@@ -113,9 +113,7 @@ def test_rule_result_pass_rate():
 
 
 def test_empty_dataframe():
-    df = pd.DataFrame(
-        {"a": pd.Series([], dtype=object), "b": pd.Series([], dtype=float)}
-    )
+    df = pd.DataFrame({"a": pd.Series([], dtype=object), "b": pd.Series([], dtype=float)})
     engine = DataQualityRuleEngine(df)
     engine.add_rule("非空", "not_null", "a")
     engine.add_rule("唯一", "unique", "a")
@@ -126,8 +124,7 @@ def test_empty_dataframe():
     report = engine.execute()
     assert len(report.results) == 6
     assert all(
-        r.total_rows == 0 and r.invalid_count == 0 and r.pass_rate == 0.0
-        for r in report.results
+        r.total_rows == 0 and r.invalid_count == 0 and r.pass_rate == 0.0 for r in report.results
     )
     assert report.invalid_row_count == 0
     assert report.total_invalid_records == 0
@@ -352,6 +349,8 @@ def test_report_empty_dataframe_columns_and_score():
         "invalid_count",
         "pass_rate",
         "message",
+        "severity",
+        "weight",
     ]
     assert report.get_quality_score() == 0.0
     assert report.get_quality_level() == "无数据"
@@ -359,9 +358,7 @@ def test_report_empty_dataframe_columns_and_score():
 
 
 def test_invalid_rows_with_conflicting_columns():
-    df = pd.DataFrame(
-        {"rule_name": ["r1", "r2"], "row_index": [100, 200], "age": [10, 200]}
-    )
+    df = pd.DataFrame({"rule_name": ["r1", "r2"], "row_index": [100, 200], "age": [10, 200]})
     report = (
         DataQualityRuleEngine(df)
         .add_rule("年龄范围", "range", "age", {"min": 0, "max": 120})

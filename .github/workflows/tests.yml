@@ -36,3 +36,50 @@ jobs:
 
       - name: Run tests with coverage
         run: pytest --cov=quality_engine --cov-report=term-missing
+
+  integration:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: quality_engine
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      mysql:
+        image: mysql:8
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: quality_engine
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -proot"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Run MySQL / PostgreSQL integration tests
+        env:
+          QUALITY_ENGINE_MYSQL_URL: mysql+pymysql://root:root@127.0.0.1:3306/quality_engine
+          QUALITY_ENGINE_POSTGRES_URL: postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/quality_engine
+        run: pytest -m integration -q

@@ -68,10 +68,7 @@ def test_streamlit_app_renders_sample_report():
     assert any("启用" in df.value.columns for df in app.dataframe)
 
     # 质量洞察横幅与通过率图表已渲染
-    assert any(
-        "quality-banner" in md.value and "整体数据质量" in md.value
-        for md in app.markdown
-    )
+    assert any("quality-banner" in md.value and "整体数据质量" in md.value for md in app.markdown)
     assert len(app.get("plotly_chart")) >= 1
 
 
@@ -135,6 +132,44 @@ def test_streamlit_app_rule_management_flow(tmp_path):
     assert not app.exception
     saved_rules = json.loads(rules_file.read_text(encoding="utf-8"))["rules"]
     assert [r["rule_name"] for r in saved_rules] == ["用户ID非空校验", "年龄区间校验"]
+
+
+def test_streamlit_app_add_cross_field_rule(tmp_path):
+    app_dir = _build_temp_app(tmp_path)
+    users_path = app_dir / "sample_data" / "users.csv"
+    users_df = pd.read_csv(users_path)
+    users_df["score"] = [88, 92, 75, 101, 60]
+    users_df.to_csv(users_path, index=False, encoding="utf-8-sig")
+
+    app = AppTest.from_file(str(app_dir / "streamlit_app.py"), default_timeout=30)
+    app.run()
+    assert not app.exception
+
+    app.text_input(key="new_rule_name").input("年龄不大于成绩")
+    app.selectbox(key="new_rule_type").select("cross_field")
+    app.run()
+    app.text_input(key="new_rule_left").input("age")
+    app.text_input(key="new_rule_right").input("score")
+    app.selectbox(key="new_rule_operator").select("<=")
+    app.selectbox(key="new_rule_severity").select("high")
+    app.number_input(key="new_rule_weight").set_value(2.0)
+    app.button(key="btn_add_rule").click()
+    app.run()
+    assert not app.exception
+
+    saved_rules = json.loads((app_dir / "configs" / "rules.json").read_text(encoding="utf-8"))[
+        "rules"
+    ]
+    added = saved_rules[-1]
+    assert added["rule_name"] == "年龄不大于成绩"
+    assert added["rule_type"] == "cross_field"
+    assert added["column"] is None
+    assert added["params"]["left"] == "age"
+    assert added["params"]["right"] == "score"
+    assert added["params"]["operator"] == "<="
+    assert added["params"]["value_type"] == "number"
+    assert added["severity"] == "high"
+    assert added["weight"] == 2.0
 
 
 def test_upload_reading_helpers():
