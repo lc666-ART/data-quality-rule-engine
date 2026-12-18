@@ -1,0 +1,5 @@
+user_id,age,gender,email,score
+U010,28,女,f@example.com,85
+U010,31,男,not-an-email,120
+U011,,女,g@example.com,90
+U012,45,男,h@example.com,77

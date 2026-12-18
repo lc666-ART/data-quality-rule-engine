@@ -1,0 +1,65 @@
+{
+  "rules": [
+    {
+      "rule_name": "用户ID非空校验",
+      "rule_type": "not_null",
+      "column": "user_id",
+      "params": {},
+      "enabled": true,
+      "description": "用户ID不能为空"
+    },
+    {
+      "rule_name": "用户ID唯一校验",
+      "rule_type": "unique",
+      "column": "user_id",
+      "params": {},
+      "enabled": true,
+      "description": "用户ID不能重复"
+    },
+    {
+      "rule_name": "年龄范围校验",
+      "rule_type": "range",
+      "column": "age",
+      "params": {
+        "min": 0,
+        "max": 120
+      },
+      "enabled": true,
+      "description": "年龄需在 0-120 之间"
+    },
+    {
+      "rule_name": "性别枚举校验",
+      "rule_type": "enum",
+      "column": "gender",
+      "params": {
+        "values": [
+          "男",
+          "女"
+        ]
+      },
+      "enabled": true,
+      "description": "性别只允许男或女"
+    },
+    {
+      "rule_name": "邮箱格式校验",
+      "rule_type": "regex",
+      "column": "email",
+      "params": {
+        "pattern": "^[\\w\\.-]+@[\\w\\.-]+\\.\\w+$"
+      },
+      "enabled": true,
+      "description": "邮箱需符合基本格式"
+    },
+    {
+      "rule_name": "成绩范围校验",
+      "rule_type": "range",
+      "column": "score",
+      "params": {
+        "min": 0,
+        "max": 100
+      },
+      "enabled": true,
+      "description": "成绩需在 0-100 之间"
+    }
+  ]
+}

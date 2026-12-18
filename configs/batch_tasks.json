@@ -1,0 +1,12 @@
+{
+  "tasks": [
+    {
+      "name": "用户数据批次1",
+      "path": "../sample_data/users.csv"
+    },
+    {
+      "name": "用户数据批次2",
+      "path": "../sample_data/users_part2.csv"
+    }
+  ]
+}
